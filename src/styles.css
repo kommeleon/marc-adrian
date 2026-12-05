@@ -60,7 +60,8 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .brush-size-control { margin: -5px 0 15px; }
 .brush-size-control .section-title { margin-bottom: 8px; }
 .editor-canvas-wrap { width: 100%; aspect-ratio: 1.36; background: #171719; border: 1px solid #2c2b2a; display: grid; place-items: center; position: relative; overflow: hidden; }
-.canvas-checker { width: min(73%, 310px); aspect-ratio: 1; background-color: #e7e5df; background-image: linear-gradient(45deg, #d5d2cb 25%, transparent 25%), linear-gradient(-45deg, #d5d2cb 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d5d2cb 75%), linear-gradient(-45deg, transparent 75%, #d5d2cb 75%); background-size: 12px 12px; background-position: 0 0, 0 6px, 6px -6px, -6px 0; box-shadow: 0 8px 26px #0006; }
+.canvas-checker { flex: none; position: relative; overflow: hidden; background-color: #e7e5df; background-image: linear-gradient(45deg, #d5d2cb 25%, transparent 25%), linear-gradient(-45deg, #d5d2cb 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d5d2cb 75%), linear-gradient(-45deg, transparent 75%, #d5d2cb 75%); background-size: 12px 12px; background-position: 0 0, 0 6px, 6px -6px, -6px 0; box-shadow: 0 8px 26px #0006; }
+.canvas-square { position: absolute; top: 0; left: 0; }
 .canvas-checker > div { width: 100%; height: 100%; }
 .canvas-checker canvas { image-rendering: pixelated; touch-action: none; }
 .canvas-corner { position: absolute; width: 8px; height: 8px; border-color: #aaa59a; border-style: solid; opacity: .8; pointer-events: none; }
@@ -80,6 +81,11 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .size-control button { height: 29px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); font: 9px var(--mono); cursor: pointer; }
 .size-control button:last-child { border-right: 0; }
 .size-control button.selected { background: #252523; color: var(--accent); box-shadow: inset 0 -1px var(--accent); }
+.custom-dimensions { display: flex; align-items: center; gap: 7px; margin-top: 8px; color: var(--faint); font: 9px var(--mono); }
+.custom-dimensions label { display: flex; align-items: center; gap: 5px; }
+.custom-dimensions input { width: 58px; height: 27px; padding: 0 6px; border: 1px solid var(--line); background: #141416; color: var(--text); font: 10px var(--mono); }
+.custom-dimensions button { height: 27px; padding: 0 10px; margin-left: auto; border: 1px solid var(--line-light); background: #20201e; color: #d3d0c7; font: 9px var(--mono); cursor: pointer; }
+.custom-dimensions button:hover { border-color: var(--accent); color: var(--accent); }
 .symmetry-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .symmetry-row button { display: flex; align-items: center; justify-content: center; gap: 7px; height: 30px; border: 1px solid var(--line); background: #141416; color: #95928c; font-size: 9px; cursor: pointer; }
 .symmetry-row button.active { color: var(--accent); border-color: #50513f; background: #c7d67208; }
@@ -107,7 +113,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 @keyframes pulse { 50% { opacity: .4; } }
 .viewer-stage { flex: 1 1 410px; min-height: 350px; max-height: 570px; position: relative; display: grid; place-items: center; margin: 7px 0 13px; overflow: hidden; background: radial-gradient(ellipse at 50% 49%, #282725 0%, #1d1c1b 37%, #171719 73%); border: 1px solid #252424; }
 .viewer-stage::before { content: ""; position: absolute; inset: 0; opacity: .22; background-image: linear-gradient(#ffffff07 1px, transparent 1px), linear-gradient(90deg, #ffffff07 1px, transparent 1px); background-size: 34px 34px; mask-image: radial-gradient(ellipse at center, black 0%, transparent 75%); pointer-events: none; }
-.shadow-box { width: min(76%, 500px); max-height: 88%; aspect-ratio: 1; position: relative; z-index: 1; filter: drop-shadow(0 26px 24px #0009); }
+.shadow-box { width: min(76%, 500px); max-height: 88%; position: relative; z-index: 1; filter: drop-shadow(0 26px 24px #0009); }
 .shader-canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; touch-action: none; cursor: grab; }
 .shader-canvas:active { cursor: grabbing; }
 .ambient-label { position: absolute; top: 18px; display: flex; flex-direction: column; gap: 4px; color: #5f5c55; font: 8px var(--mono); letter-spacing: .08em; }
@@ -120,13 +126,6 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .glass-panel-top { display: flex; align-items: center; justify-content: space-between; padding-bottom: 11px; border-bottom: 1px solid var(--line); }
 .glass-panel-top > div { display: flex; flex-direction: column; gap: 5px; }
 .glass-readout { font: 9px var(--mono); color: #d2cfc5; letter-spacing: .07em; }
-.stereo-toggle { border: 1px solid var(--line); background: transparent; height: 27px; display: flex; align-items: center; gap: 7px; padding: 0 7px; color: #8c8981; font: 8px var(--mono); cursor: pointer; }
-.stereo-toggle.checked { border-color: #515342; color: var(--accent); }
-.stereo-eyes { display: flex; gap: 2px; }
-.stereo-toggle i { width: 15px; height: 8px; border-radius: 8px; background: #3b3a38; position: relative; }
-.stereo-toggle i::after { content: ""; position: absolute; width: 5px; height: 5px; left: 2px; top: 1.5px; border-radius: 50%; background: #aaa69c; transition: transform .18s; }
-.stereo-toggle.checked i { background: #606343; }
-.stereo-toggle.checked i::after { transform: translateX(6px); background: var(--accent); }
 .preset-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 11px 0 13px; }
 .preset-option { min-width: 0; height: 55px; border: 1px solid #302f2e; background: #19191b; display: grid; grid-template-columns: 18px 24px 1fr 10px; align-items: center; gap: 5px; padding: 5px 6px; text-align: left; position: relative; cursor: pointer; }
 .preset-option.chosen { border-color: #72745c; background: #c7d6720a; }
@@ -206,7 +205,6 @@ input[type="range"]::-moz-range-thumb { width: 8px; height: 8px; background: #d1
   .viewer-stage { min-height: 310px; max-height: 460px; flex-basis: 370px; }
   .shadow-box { width: min(72%, 370px); }
   .editor-canvas-wrap { aspect-ratio: 1.2; }
-  .canvas-checker { width: min(70%, 290px); height: auto; }
   .glass-panel { padding: 12px; }
   .preset-list { grid-template-columns: repeat(5, minmax(82px, 1fr)); overflow-x: auto; margin-right: -12px; padding-right: 12px; }
   .preset-option { grid-template-columns: 15px 20px 1fr 8px; }
