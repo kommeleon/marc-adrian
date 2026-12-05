@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownToLine, Check, ChevronDown, CircleHelp, Copy, Download, Eraser, Eye,
   FlipHorizontal2, FlipVertical2, Hand, ImagePlus, Layers3, MousePointer2, Move,
-  PaintBucket, Pencil, Redo2, Share2, Sparkles, Square, Undo2, X,
+  PaintBucket, Pencil, Redo2, RotateCcw, Share2, Sparkles, Square, Undo2, X,
 } from 'lucide-react'
 import * as THREE from 'three'
-import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { BrushTool, Dotting, type DottingRef } from 'dotting/build/index'
+import type { ChangeEvent } from 'react'
 
 type Preset = 'Reeded' | 'Concave fluted' | 'Cross-reeded' | 'Pyramidal' | 'Hammered'
 type Tool = 'pencil' | 'eraser' | 'bucket' | 'line' | 'rectangle' | 'eyedropper'
@@ -65,16 +67,16 @@ function nearestColor(color: [number, number, number]): string {
   }, { color: palette[0], score: Infinity }).color
 }
 
-function pointLine(x0: number, y0: number, x1: number, y1: number, paint: (x: number, y: number) => void) {
-  let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1
-  let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1
-  let error = dx + dy
-  while (true) {
-    paint(x0, y0)
-    if (x0 === x1 && y0 === y1) break
-    const twice = 2 * error
-    if (twice >= dy) { error += dy; x0 += sx }
-    if (twice <= dx) { error += dx; y0 += sy }
+function layerForPixels(size: number, pixels: string[]) {
+  return {
+    id: 'artwork',
+    data: Array.from({ length: size }, (_, rowIndex) =>
+      Array.from({ length: size }, (_, columnIndex) => ({
+        rowIndex,
+        columnIndex,
+        color: pixels[rowIndex * size + columnIndex] ?? palette[0],
+      })),
+    ),
   }
 }
 
@@ -89,36 +91,36 @@ function download(blob: Blob, name: string) {
 
 const vertexShader = `
   varying vec2 vUv;
+  varying vec3 vWorldPos;
   void main() {
     vUv = uv;
-    gl_Position = vec4(position, 1.0);
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
   }
 `
 
 const fragmentShader = `
   precision highp float;
   uniform sampler2D uArtwork;
-  uniform vec2 uResolution;
-  uniform float uAspect;
+  uniform vec3 uCameraPos;
   uniform float uRotation;
   uniform float uGap;
   uniform float uPitch;
   uniform float uDepth;
   uniform float uPreset;
   uniform float uTime;
-  uniform float uAutoWalk;
-  uniform float uStereo;
-  uniform vec2 uPan;
   varying vec2 vUv;
+  varying vec3 vWorldPos;
   const float PI = 3.14159265359;
 
-  vec3 surfaceNormal(vec2 uv, float aspect) {
+  vec3 surfaceNormal(vec2 uv) {
     float angle = uRotation * PI / 180.0;
     mat2 turn = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
     mat2 untwist = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
-    vec2 p = turn * (uv - 0.5) * vec2(aspect, 1.0);
-    float cycles = 240.0 / max(uPitch, 1.0);
-    float k = cycles * 2.0 * PI;
+    vec2 p = turn * (uv - 0.5) * 2.0;
+    float cycles = 200.0 / max(uPitch, 1.0);
+    float k = cycles * PI;
     float dx = 0.0, dy = 0.0;
     float strength = uDepth * 0.52;
     if (uPreset < 0.5 || (uPreset > 0.5 && uPreset < 1.5)) {
@@ -140,20 +142,12 @@ const fragmentShader = `
   }
 
   void main() {
-    vec2 eyeUV = vUv;
-    float eyeAspect = uAspect;
-    if (uStereo > 0.5) {
-      eyeUV.x = fract(vUv.x * 2.0);
-      eyeAspect = uAspect * 0.5;
-    }
-    vec2 screen = (eyeUV - 0.5) * vec2(eyeAspect, 1.0);
-    float walk = uAutoWalk * sin(uTime * 0.34) * 0.38;
-    float eyeOffset = uStereo > 0.5 ? (gl_FragCoord.x < uResolution.x * 0.5 ? -0.035 : 0.035) : 0.0;
-    vec3 eye = vec3(uPan.x + walk + eyeOffset, uPan.y, 1.7);
-    vec3 viewDir = normalize(vec3(screen - eye.xy, -eye.z));
-    vec3 N = surfaceNormal(eyeUV, eyeAspect);
+    vec3 viewDir = normalize(vWorldPos - uCameraPos);
+    vec3 N = surfaceNormal(vUv);
+    if (!gl_FrontFacing) N = -N;
     vec3 refracted = refract(viewDir, N, 1.0 / 1.52);
-    vec2 hitUV = eyeUV + refracted.xy * vec2(1.0 / eyeAspect, 1.0) * (uGap / 240.0) / max(abs(refracted.z), 0.04);
+    vec2 hit = vWorldPos.xy + refracted.xy * (uGap / max(-refracted.z, 0.04));
+    vec2 hitUV = hit * 0.5 + 0.5;
     vec4 art = texture2D(uArtwork, vec2(clamp(hitUV.x, 0.001, 0.999), 1.0 - clamp(hitUV.y, 0.001, 0.999)));
     float fresnel = 0.035 + 0.965 * pow(1.0 - max(dot(-viewDir, N), 0.0), 5.0);
     vec3 halfVector = normalize(normalize(vec3(-0.35, 0.7, 0.8)) - viewDir);
@@ -179,54 +173,60 @@ function App() {
   const [stereo, setStereo] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [toast, setToast] = useState('')
+  const [, setHistoryVersion] = useState(0)
   const [activeTab, setActiveTab] = useState<'compose' | 'glass'>('compose')
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [editorEpoch, setEditorEpoch] = useState(0)
   const [gyroOn, setGyroOn] = useState(false)
-  const editorRef = useRef<HTMLCanvasElement>(null)
-  const editorWrapRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<DottingRef>(null)
   const importRef = useRef<HTMLInputElement>(null)
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
+  const orbitRef = useRef<OrbitControls | null>(null)
   const materialRef = useRef<THREE.ShaderMaterial | null>(null)
   const artTextureRef = useRef<THREE.DataTexture | null>(null)
-  const dragRef = useRef<{ start: [number, number]; last: [number, number]; pixels: string[] } | null>(null)
   const historyRef = useRef<string[][]>([initial.pixels])
   const historyIndexRef = useRef(0)
-  const gestureRef = useRef(false)
-  const panDragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+  const pixelsRef = useRef(initial.pixels)
+  const toolRef = useRef<Tool>('pencil')
+  const hoveredPixelRef = useRef<{ rowIndex: number; columnIndex: number } | null>(null)
+  const mirroringRef = useRef(false)
+  const stereoRef = useRef(false)
+  const autoWalkRef = useRef(false)
+  const gapRef = useRef(initial.glass.gap)
+  const sizeRef = useRef(size)
+  const symmetryXRef = useRef(symmetryX)
+  const symmetryYRef = useRef(symmetryY)
+  const registeredEditorsRef = useRef(new WeakSet<DottingRef>())
+  sizeRef.current = size
+  symmetryXRef.current = symmetryX
+  symmetryYRef.current = symmetryY
+  const initialLayers = useMemo(() => [layerForPixels(size, pixels)], [size, editorEpoch])
 
   const notify = useCallback((message: string) => {
     setToast(message)
     window.setTimeout(() => setToast(''), 2600)
   }, [])
 
-  const remember = useCallback((next: string[]) => {
+  const recordHistory = useCallback((next: string[]) => {
     const history = historyRef.current.slice(0, historyIndexRef.current + 1)
+    const previous = history[history.length - 1]
+    if (previous?.length === next.length && previous.every((pixel, index) => pixel === next[index])) return
     history.push([...next])
     if (history.length > 80) history.shift()
     historyRef.current = history
     historyIndexRef.current = history.length - 1
-    setPixels(next)
+    setHistoryVersion(version => version + 1)
   }, [])
-
-  useEffect(() => {
-    const canvas = editorRef.current
-    if (!canvas) return
-    canvas.width = size
-    canvas.height = size
-    const context = canvas.getContext('2d')
-    if (!context) return
-    const image = context.createImageData(size, size)
-    pixels.forEach((hex, i) => {
-      const [r, g, b] = rgb(hex)
-      image.data.set([r, g, b, 255], i * 4)
-    })
-    context.putImageData(image, 0, 0)
-  }, [pixels, size])
+  const remember = useCallback((next: string[]) => {
+    pixelsRef.current = next
+    recordHistory(next)
+    setPixels(next)
+    setEditorEpoch(epoch => epoch + 1)
+  }, [recordHistory])
 
   useEffect(() => {
     const host = document.getElementById('glass-renderer')
     if (!host) return
-    const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' })
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.domElement.className = 'shader-canvas'
@@ -237,47 +237,140 @@ function App() {
     texture.generateMipmaps = false
     texture.colorSpace = THREE.SRGBColorSpace
     texture.needsUpdate = true
+    const camera = new THREE.PerspectiveCamera(36, 1, 0.01, 30)
+    camera.position.set(0, 0, 4.4)
+    const controls = new OrbitControls(camera, renderer.domElement)
+    controls.target.set(0, 0, 0)
+    controls.enableDamping = true
+    controls.dampingFactor = 0.08
+    controls.enablePan = false
+    controls.enableZoom = false
+    controls.minAzimuthAngle = -Math.PI / 2
+    controls.maxAzimuthAngle = Math.PI / 2
+    controls.minPolarAngle = 0.001
+    controls.maxPolarAngle = Math.PI - 0.001
+    controls.autoRotateSpeed = 0.45
     const material = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
       vertexShader,
       fragmentShader,
       uniforms: {
-        uArtwork: { value: texture }, uResolution: { value: new THREE.Vector2(1, 1) },
-        uAspect: { value: 1 }, uRotation: { value: 0 }, uGap: { value: 30 }, uPitch: { value: 16 },
+        uArtwork: { value: texture }, uCameraPos: { value: camera.position },
+        uRotation: { value: 0 }, uGap: { value: 0.3 }, uPitch: { value: 16 },
         uDepth: { value: 0.9 }, uPreset: { value: 0 }, uTime: { value: 0 },
-        uAutoWalk: { value: 0 }, uStereo: { value: 0 }, uPan: { value: new THREE.Vector2(0, 0) },
       },
     })
     const scene = new THREE.Scene()
-    scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material))
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material)
+    glass.name = 'Patterned refractive glass'
+    scene.add(glass)
+    const backingMaterial = new THREE.MeshBasicMaterial({ color: 0x171614 })
+    const backing = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 2.22), backingMaterial)
+    backing.name = 'Shadow-box backing'
+    scene.add(backing)
+    const art = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: texture }))
+    art.name = 'Pixel-art print'
+    scene.add(art)
+    const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x36332d, roughness: 0.32, metalness: 0.24 })
+    const depthRails: THREE.Mesh[] = []
+    const addFrameBar = (width: number, height: number, x: number, y: number, z: number, depth: number) => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), frameMaterial)
+      bar.position.set(x, y, z)
+      scene.add(bar)
+    }
+    const addDepthRail = (width: number, height: number, x: number, y: number) => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, 1), frameMaterial)
+      depthRails.push(bar)
+      bar.position.set(x, y, 0)
+      scene.add(bar)
+    }
+    const addFrame = () => {
+      addDepthRail(2.2, 0.12, 0, 1.06)
+      addDepthRail(2.2, 0.12, 0, -1.06)
+      addDepthRail(0.12, 2, 1.06, 0)
+      addDepthRail(0.12, 2, -1.06, 0)
+      addFrameBar(2.3, 0.14, 0, 1.07, 0.04, 0.13)
+      addFrameBar(2.3, 0.14, 0, -1.07, 0.04, 0.13)
+      addFrameBar(0.14, 2, 1.07, 0, 0.04, 0.13)
+      addFrameBar(0.14, 2, -1.07, 0, 0.04, 0.13)
+    }
+    addFrame()
+    scene.add(new THREE.AmbientLight(0xffffff, 1.5))
+    const keyLight = new THREE.DirectionalLight(0xffe6c6, 2.4)
+    keyLight.position.set(-2.5, 3.5, 5)
+    scene.add(keyLight)
+    let viewWidth = 0
+    let viewHeight = 0
     const resize = () => {
       const { width, height } = host.getBoundingClientRect()
       if (width < 1 || height < 1) return
+      viewWidth = width
+      viewHeight = height
       renderer.setSize(width, height, false)
-      material.uniforms.uResolution.value.set(width, height)
-      material.uniforms.uAspect.value = width / height
+      camera.aspect = (stereoRef.current ? width / 2 : width) / height
+      camera.updateProjectionMatrix()
     }
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(host)
     const start = performance.now()
+    const stereoCamera = new THREE.StereoCamera()
+    stereoCamera.eyeSep = 0.065
+    const viewport = new THREE.Vector2()
     let frame = 0
     const animate = (now: number) => {
       frame = requestAnimationFrame(animate)
+      controls.autoRotate = autoWalkRef.current
+      controls.update()
       material.uniforms.uTime.value = (now - start) / 1000
-      renderer.render(scene, new THREE.Camera())
+      material.uniforms.uCameraPos.value.copy(camera.position)
+      const gapWorld = gapRef.current / 100
+      material.uniforms.uGap.value = gapWorld
+      backing.position.z = -gapWorld - 0.012
+      art.position.z = -gapWorld
+      depthRails.forEach(rail => {
+        rail.position.z = -gapWorld / 2
+        rail.scale.z = Math.max(0.16, gapWorld + 0.16)
+      })
+      if (stereoRef.current) {
+        stereoCamera.update(camera)
+        const pixelRatio = renderer.getPixelRatio()
+        viewport.set(viewWidth * pixelRatio, viewHeight * pixelRatio)
+        const halfWidth = Math.floor(viewport.x / 2)
+        renderer.setScissorTest(true)
+        renderer.setViewport(0, 0, halfWidth, viewport.y)
+        renderer.setScissor(0, 0, halfWidth, viewport.y)
+        renderer.clear(true, true, true)
+        renderer.render(scene, stereoCamera.cameraL)
+        renderer.setViewport(halfWidth, 0, viewport.x - halfWidth, viewport.y)
+        renderer.setScissor(halfWidth, 0, viewport.x - halfWidth, viewport.y)
+        renderer.clear(true, true, true)
+        renderer.render(scene, stereoCamera.cameraR)
+        renderer.setScissorTest(false)
+      } else {
+        renderer.render(scene, camera)
+      }
     }
     frame = requestAnimationFrame(animate)
-    rendererRef.current = renderer
+    cameraRef.current = camera
+    orbitRef.current = controls
     materialRef.current = material
     artTextureRef.current = texture
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
+      controls.dispose()
+      glass.geometry.dispose()
+      backing.geometry.dispose()
+      art.geometry.dispose()
+      backingMaterial.dispose()
+      frameMaterial.dispose()
       texture.dispose()
       material.dispose()
       renderer.dispose()
       renderer.domElement.remove()
-      rendererRef.current = null
+      cameraRef.current = null
+      orbitRef.current = null
       materialRef.current = null
       artTextureRef.current = null
     }
@@ -300,14 +393,118 @@ function App() {
     if (!material) return
     const indices: Record<Preset, number> = { Reeded: 0, 'Concave fluted': 1, 'Cross-reeded': 2, Pyramidal: 3, Hammered: 4 }
     material.uniforms.uRotation.value = glass.rotation
-    material.uniforms.uGap.value = glass.gap
+    material.uniforms.uGap.value = glass.gap / 100
     material.uniforms.uPitch.value = glass.pitch
     material.uniforms.uDepth.value = glass.depth
     material.uniforms.uPreset.value = indices[glass.preset]
-    material.uniforms.uAutoWalk.value = autoWalk ? 1 : 0
-    material.uniforms.uStereo.value = stereo ? 1 : 0
-    material.uniforms.uPan.value.set(pan.x, pan.y)
-  }, [glass, autoWalk, stereo, pan])
+    stereoRef.current = stereo
+    autoWalkRef.current = autoWalk
+    gapRef.current = glass.gap
+    const host = document.getElementById('glass-renderer')
+    const camera = cameraRef.current
+    if (host && camera) {
+      const { width, height } = host.getBoundingClientRect()
+      camera.aspect = (stereo ? width / 2 : width) / Math.max(height, 1)
+      camera.updateProjectionMatrix()
+    }
+  }, [glass, stereo, autoWalk])
+
+  useEffect(() => {
+    const ref = editorRef.current
+    if (!ref || registeredEditorsRef.current.has(ref)) return
+    registeredEditorsRef.current.add(ref)
+    const readArtwork = () => {
+      const layer = editorRef.current?.getLayersAsArray().find(item => item.id === 'artwork')
+      if (!layer) return pixelsRef.current
+      const currentSize = sizeRef.current
+      const next = Array(currentSize * currentSize).fill(palette[0]) as string[]
+      for (const row of layer.data) for (const pixel of row) {
+        if (pixel.rowIndex < currentSize && pixel.columnIndex < currentSize) next[pixel.rowIndex * currentSize + pixel.columnIndex] = pixel.color || palette[0]
+      }
+      return next
+    }
+    const onDataChange: Parameters<DottingRef['addDataChangeListener']>[0] = event => {
+      const next = readArtwork()
+      pixelsRef.current = next
+      setPixels(next)
+      const currentSize = sizeRef.current
+      const mirrorX = symmetryXRef.current, mirrorY = symmetryYRef.current
+      if (!event.isLocalChange || !event.delta || mirroringRef.current || (!mirrorX && !mirrorY)) return
+      const mirrored = new Map<number, string>()
+      for (const pixel of event.delta.modifiedPixels) {
+        const x = pixel.columnIndex, y = pixel.rowIndex
+        if (mirrorX) mirrored.set(y * currentSize + currentSize - 1 - x, pixel.color)
+        if (mirrorY) mirrored.set((currentSize - 1 - y) * currentSize + x, pixel.color)
+        if (mirrorX && mirrorY) mirrored.set((currentSize - 1 - y) * currentSize + currentSize - 1 - x, pixel.color)
+      }
+      const changes = [...mirrored].filter(([index, nextColor]) => next[index] !== nextColor)
+        .map(([index, color]) => ({ rowIndex: Math.floor(index / currentSize), columnIndex: index % currentSize, color }))
+      if (changes.length) {
+        mirroringRef.current = true
+        editorRef.current?.colorPixels(changes)
+        window.setTimeout(() => { mirroringRef.current = false }, 0)
+      }
+    }
+    const onStrokeEnd = () => {
+      const next = readArtwork()
+      pixelsRef.current = next
+      setPixels(next)
+      recordHistory(next)
+    }
+    const onHoverPixel = ({ indices }: { indices: { rowIndex: number; columnIndex: number } | null }) => {
+      hoveredPixelRef.current = indices
+    }
+    const onCanvasPointerDown = () => {
+      if (toolRef.current !== 'eyedropper') return
+      const pixel = hoveredPixelRef.current
+      if (!pixel) return
+      const currentSize = sizeRef.current
+      setColor(pixelsRef.current[pixel.rowIndex * currentSize + pixel.columnIndex] ?? palette[0])
+      setTool('pencil')
+    }
+    const onCanvasStrokeEnd = () => {
+      const next = readArtwork()
+      pixelsRef.current = next
+      setPixels(next)
+      recordHistory(next)
+    }
+    ref.addDataChangeListener(onDataChange)
+    ref.addStrokeEndListener(onStrokeEnd)
+    ref.addHoverPixelChangeListener(onHoverPixel)
+    ref.addCanvasElementEventListener('pointerdown', onCanvasPointerDown)
+    ref.addCanvasElementEventListener('mouseup', onCanvasStrokeEnd)
+    ref.addCanvasElementEventListener('touchend', onCanvasStrokeEnd)
+  }, [recordHistory, size])
+
+  useEffect(() => {
+    toolRef.current = tool
+    const brush: Record<Tool, BrushTool> = {
+      pencil: BrushTool.DOT,
+      eraser: BrushTool.ERASER,
+      bucket: BrushTool.PAINT_BUCKET,
+      line: BrushTool.LINE,
+      rectangle: BrushTool.RECTANGLE,
+      eyedropper: BrushTool.NONE,
+    }
+    editorRef.current?.changeBrushTool(brush[tool])
+  }, [tool])
+
+  const undo = useCallback(() => {
+    if (historyIndexRef.current <= 0) return
+    historyIndexRef.current--
+    const next = [...historyRef.current[historyIndexRef.current]]
+    pixelsRef.current = next
+    setPixels(next)
+    setEditorEpoch(epoch => epoch + 1)
+  }, [size])
+  const redo = useCallback(() => {
+    if (historyIndexRef.current >= historyRef.current.length - 1) return
+    historyIndexRef.current++
+    const next = [...historyRef.current[historyIndexRef.current]]
+    pixelsRef.current = next
+    setPixels(next)
+    setEditorEpoch(epoch => epoch + 1)
+  }, [size])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -319,92 +516,9 @@ function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
-
-  const undo = useCallback(() => {
-    if (historyIndexRef.current <= 0) return
-    historyIndexRef.current--
-    setPixels([...historyRef.current[historyIndexRef.current]])
-  }, [])
-  const redo = useCallback(() => {
-    if (historyIndexRef.current >= historyRef.current.length - 1) return
-    historyIndexRef.current++
-    setPixels([...historyRef.current[historyIndexRef.current]])
-  }, [])
+  }, [redo, undo])
 
   const updateGlass = (key: keyof GlassSettings, value: number | Preset) => setGlass(prev => ({ ...prev, [key]: value }))
-  const paintPoint = (target: string[], x: number, y: number, paint: string) => {
-    const pts: [number, number][] = [[x, y]]
-    if (symmetryX) pts.push([size - 1 - x, y])
-    if (symmetryY) pts.push([x, size - 1 - y])
-    if (symmetryX && symmetryY) pts.push([size - 1 - x, size - 1 - y])
-    pts.forEach(([px, py]) => { if (px >= 0 && py >= 0 && px < size && py < size) target[py * size + px] = paint })
-  }
-  const applySegment = (target: string[], a: [number, number], b: [number, number], paint: string) => {
-    if (tool === 'line' || tool === 'rectangle') {
-      if (tool === 'line') pointLine(a[0], a[1], b[0], b[1], (x, y) => paintPoint(target, x, y, paint))
-      else {
-        const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0])
-        const y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1])
-        for (let x = x0; x <= x1; x++) { paintPoint(target, x, y0, paint); paintPoint(target, x, y1, paint) }
-        for (let y = y0; y <= y1; y++) { paintPoint(target, x0, y, paint); paintPoint(target, x1, y, paint) }
-      }
-    } else {
-      pointLine(a[0], a[1], b[0], b[1], (x, y) => paintPoint(target, x, y, paint))
-    }
-  }
-  const canvasPoint = (event: ReactPointerEvent<HTMLCanvasElement>): [number, number] => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    return [
-      Math.max(0, Math.min(size - 1, Math.floor((event.clientX - rect.left) / rect.width * size))),
-      Math.max(0, Math.min(size - 1, Math.floor((event.clientY - rect.top) / rect.height * size))),
-    ]
-  }
-  const onDrawStart = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const [x, y] = canvasPoint(event)
-    if (tool === 'eyedropper') { setColor(pixels[y * size + x]); setTool('pencil'); return }
-    if (tool === 'bucket') {
-      const next = [...pixels], targetColor = next[y * size + x], replacement = color
-      if (targetColor === replacement) return
-      const stack: [number, number][] = [[x, y]]
-      const seen = new Uint8Array(size * size)
-      while (stack.length) {
-        const [cx, cy] = stack.pop()!, index = cy * size + cx
-        if (seen[index] || next[index] !== targetColor) continue
-        seen[index] = 1
-        paintPoint(next, cx, cy, replacement)
-        if (cx > 0) stack.push([cx - 1, cy])
-        if (cx < size - 1) stack.push([cx + 1, cy])
-        if (cy > 0) stack.push([cx, cy - 1])
-        if (cy < size - 1) stack.push([cx, cy + 1])
-      }
-      remember(next)
-      return
-    }
-    gestureRef.current = true
-    const startPixels = [...pixels]
-    dragRef.current = { start: [x, y], last: [x, y], pixels: startPixels }
-    const replacement = tool === 'eraser' ? '#f5f2e9' : color
-    applySegment(startPixels, [x, y], [x, y], replacement)
-    setPixels([...startPixels])
-  }
-  const onDrawMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!gestureRef.current || !dragRef.current) return
-    const point = canvasPoint(event)
-    const target = [...dragRef.current.pixels]
-    const replacement = tool === 'eraser' ? '#f5f2e9' : color
-    applySegment(target, dragRef.current.start, point, replacement)
-    dragRef.current.pixels = target
-    dragRef.current.last = point
-    setPixels(target)
-  }
-  const onDrawEnd = () => {
-    if (!gestureRef.current || !dragRef.current) return
-    gestureRef.current = false
-    remember(dragRef.current.pixels)
-    dragRef.current = null
-  }
 
   const generate = (kind: 'stripes' | 'checker' | 'concentric' | 'blocks') => {
     const next = Array(size * size).fill(palette[0])
@@ -428,6 +542,7 @@ function App() {
     }
     historyRef.current = [next]
     historyIndexRef.current = 0
+    pixelsRef.current = next
     setPixels(next)
     setSize(nextSize)
   }
@@ -482,8 +597,16 @@ function App() {
     const ctx = canvas.getContext('2d')
     if (!ctx) { notify('Could not create the PNG.'); return }
     ctx.imageSmoothingEnabled = false
-    const source = editorRef.current
-    if (source) ctx.drawImage(source, 0, 0, 1024, 1024)
+    const source = ctx.createImageData(size, size)
+    pixels.forEach((hex, i) => {
+      const [r, g, b] = rgb(hex)
+      source.data.set([r, g, b, 255], i * 4)
+    })
+    const pixelCanvas = document.createElement('canvas')
+    pixelCanvas.width = pixelCanvas.height = size
+    pixelCanvas.getContext('2d')?.putImageData(source, 0, 0)
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(pixelCanvas, 0, 0, 1024, 1024)
     canvas.toBlob(blob => { if (blob) download(blob, `hinterglas-${size}px.png`); else notify('PNG export failed.') }, 'image/png')
     setExportOpen(false)
   }
@@ -618,23 +741,19 @@ function App() {
   }
   useEffect(() => {
     if (!gyroOn) return
-    const onTilt = (event: DeviceOrientationEvent) => setPan({ x: Math.max(-0.8, Math.min(0.8, (event.gamma || 0) / 38)), y: Math.max(-0.5, Math.min(0.5, (event.beta || 0) / 90)) })
+    const onTilt = (event: DeviceOrientationEvent) => {
+      const camera = cameraRef.current
+      const controls = orbitRef.current
+      if (!camera || !controls) return
+      const yaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(event.gamma ?? 0, -90, 90))
+      const pitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(event.beta ?? 0, -90, 90))
+      const spherical = new THREE.Spherical(4.4, Math.PI / 2 - pitch, yaw)
+      camera.position.setFromSpherical(spherical)
+      controls.update()
+    }
     window.addEventListener('deviceorientation', onTilt)
     return () => window.removeEventListener('deviceorientation', onTilt)
   }, [gyroOn])
-
-  const startPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest('button')) return
-    panDragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-  const movePan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!panDragRef.current) return
-    setPan({
-      x: Math.max(-0.8, Math.min(0.8, panDragRef.current.panX - (event.clientX - panDragRef.current.x) / 360)),
-      y: Math.max(-0.5, Math.min(0.5, panDragRef.current.panY + (event.clientY - panDragRef.current.y) / 420)),
-    })
-  }
 
   const toolOptions: { id: Tool; label: string; icon: typeof Pencil; key: string }[] = [
     { id: 'pencil', label: 'Pencil', icon: Pencil, key: 'B' },
@@ -682,8 +801,26 @@ function App() {
               <span className="history-label">{historyIndexRef.current + 1} / {historyRef.current.length}</span>
             </div>
           </div>
-          <div className="editor-canvas-wrap" ref={editorWrapRef} onDrop={onDrop} onDragOver={e => e.preventDefault()}>
-            <div className="canvas-checker"><canvas ref={editorRef} className="pixel-editor" aria-label="Pixel art drawing canvas" onPointerDown={onDrawStart} onPointerMove={onDrawMove} onPointerUp={onDrawEnd} onPointerCancel={onDrawEnd} /></div>
+          <div className="editor-canvas-wrap" onDrop={onDrop} onDragOver={e => e.preventDefault()}>
+            <div className="canvas-checker">
+              <Dotting
+                key={`${size}-${editorEpoch}`}
+                ref={editorRef}
+                width="100%"
+                height="100%"
+                initLayers={initialLayers}
+                brushColor={color}
+                brushTool={tool === 'eyedropper' ? BrushTool.NONE : undefined}
+                defaultPixelColor={palette[0]}
+                isGridVisible
+                gridStrokeColor="#494742"
+                gridStrokeWidth={0.75}
+                isGridFixed
+                isPanZoomable={false}
+                initAutoScale
+                style={{ width: '100%', height: '100%', border: 0 }}
+              />
+            </div>
             <div className="canvas-corner corner-tl" /><div className="canvas-corner corner-br" />
           </div>
           <div className="canvas-meta"><span>{size} × {size} PX</span><span>NEAREST / {pixels.length.toLocaleString()} CELLS</span></div>
@@ -729,17 +866,18 @@ function App() {
             <div className="viewer-controls">
               <button className={`walk-button ${autoWalk ? 'on' : ''}`} onClick={() => setAutoWalk(!autoWalk)}><span className="walk-indicator" />{autoWalk ? 'WALKING' : 'AUTO-WALK'}</button>
               <button className={`icon-button ${gyroOn ? 'active' : ''}`} title="Enable device tilt" onClick={enableGyro}><Move size={15} /></button>
+              <button className="icon-button" title="Reset viewer angle" onClick={() => {
+                cameraRef.current?.position.set(0, 0, 4.4)
+                orbitRef.current?.target.set(0, 0, 0)
+                orbitRef.current?.update()
+              }}><RotateCcw size={14} /></button>
             </div>
           </div>
           <div className="viewer-stage">
             <div className="ambient-label ambient-left"><span>CAMERA /</span><b>VIRTUAL EYE</b></div>
             <div className="ambient-label ambient-right"><span>IOR /</span><b>1.520</b></div>
-            <div className="shadow-box">
-              <div className="frame-bevel"><div className="frame-inner"><div className="art-window" id="glass-renderer" onPointerDown={startPan} onPointerMove={movePan} onPointerUp={() => { panDragRef.current = null }} onPointerCancel={() => { panDragRef.current = null }} /></div></div>
-              <div className="frame-shadow" />
-            </div>
-            <div className="viewer-hint"><Hand size={13} /> DRAG TO MOVE VIEWER <span>·</span> REAL-TIME REFRACTION</div>
-            <div className="stage-crosshair"><span /><span /></div>
+            <div className="shadow-box" id="glass-renderer" role="img" aria-label="Three-dimensional shadow-box viewed through patterned glass" />
+            <div className="viewer-hint"><Hand size={13} /> DRAG TO ORBIT ±90° <span>·</span> 3D PERSPECTIVE / REAL-TIME REFRACTION</div>
           </div>
           <div className="glass-panel">
             <div className="glass-panel-top"><div><span className="eyebrow">GLASS PROFILE</span><span className="glass-readout">{glass.preset.toUpperCase()}</span></div><button className={`stereo-toggle ${stereo ? 'checked' : ''}`} onClick={() => setStereo(!stereo)}><span className="stereo-eyes"><Eye size={14} /><Eye size={14} /></span><span>STEREO</span><i /></button></div>
@@ -748,8 +886,8 @@ function App() {
             </div>
             <div className="glass-sliders">
               <div className="slider-control rotation-control">
-                <div className="slider-label"><span>Glass rotation</span><b>{Math.round(glass.rotation).toString().padStart(3, '0')}<small>°</small></b></div>
-                <input aria-label="Glass rotation" type="range" min="0" max="360" step="1" value={glass.rotation} onChange={e => updateGlass('rotation', Number(e.target.value))} />
+                <div className="slider-label"><span>Glass rotation</span><EditableValue label="Glass rotation" value={glass.rotation} decimals={0} suffix="°" onCommit={value => updateGlass('rotation', value)} /></div>
+                <input aria-label="Glass rotation" type="range" min="0" max="360" step="1" value={Math.round(THREE.MathUtils.clamp(glass.rotation, 0, 360))} onChange={e => updateGlass('rotation', Number(e.target.value))} />
                 <div className="snap-row">{[0, 45, 90].map(deg => <button key={deg} className={glass.rotation === deg ? 'selected' : ''} onClick={() => updateGlass('rotation', deg)}>{deg}°</button>)}</div>
               </div>
               <RangeControl label="Air gap / spacer" value={glass.gap} min={0} max={80} step={1} suffix="mm" onChange={v => updateGlass('gap', v)} />
@@ -783,10 +921,38 @@ function App() {
 function RangeControl({ label, value, min, max, step, suffix, decimals = 0, onChange }: {
   label: string; value: number; min: number; max: number; step: number; suffix: string; decimals?: number; onChange: (value: number) => void
 }) {
+  const sliderValue = min + Math.round((THREE.MathUtils.clamp(value, min, max) - min) / step) * step
   return <div className="slider-control">
-    <div className="slider-label"><span>{label}</span><b>{value.toFixed(decimals)}<small>{suffix}</small></b></div>
-    <input aria-label={label} type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} />
+    <div className="slider-label"><span>{label}</span><EditableValue label={label} value={value} decimals={decimals} suffix={suffix} onCommit={onChange} /></div>
+    <input aria-label={label} type="range" min={min} max={max} step={step} value={sliderValue} onChange={e => onChange(Number(e.target.value))} />
   </div>
+}
+
+function EditableValue({ label, value, decimals, suffix, onCommit }: {
+  label: string; value: number; decimals: number; suffix: string; onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(value.toFixed(decimals))
+  useEffect(() => setDraft(value.toFixed(decimals)), [value, decimals])
+  const commit = () => {
+    const parsed = Number(draft)
+    if (draft.trim() && Number.isFinite(parsed)) onCommit(parsed)
+    else setDraft(value.toFixed(decimals))
+  }
+  return <label className="editable-value">
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={`${label} value`}
+      value={draft}
+      onChange={event => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={event => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Escape') { setDraft(value.toFixed(decimals)); event.currentTarget.blur() }
+      }}
+    />
+    {suffix && <small>{suffix}</small>}
+  </label>
 }
 
 export default App
