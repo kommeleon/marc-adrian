@@ -6,13 +6,13 @@ import {
 } from 'lucide-react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { BrushTool, Dotting, type DottingRef } from 'dotting/build/index'
+import { BRUSH_PATTERN_ELEMENT, BrushTool, Dotting, type DottingRef } from 'dotting/build/index'
 import type { ChangeEvent } from 'react'
 
 type Preset = 'Reeded' | 'Concave fluted' | 'Cross-reeded' | 'Pyramidal' | 'Hammered'
 type Tool = 'pencil' | 'eraser' | 'bucket' | 'line' | 'rectangle' | 'eyedropper'
 type GlassSettings = { preset: Preset; rotation: number; gap: number; pitch: number; depth: number }
-type Artwork = { size: number; pixels: string[]; glass: GlassSettings }
+type Artwork = { size: number; pixels: string[]; glass: GlassSettings; frameDepth: number }
 
 const palette = ['#f5f2e9', '#111113', '#ed342d', '#3154d5', '#f4c938', '#27845a', '#ef7a36', '#a28ac2']
 const presetOptions: { name: Preset; note: string; index: string }[] = [
@@ -33,7 +33,7 @@ function initialArtwork(): Artwork {
       const pixels: string[] = []
       for (const [color, count] of payload.runs as [string, number][]) pixels.push(...Array(count).fill(color))
       if (sizes.includes(payload.size) && pixels.length === payload.size * payload.size && presetOptions.some(p => p.name === payload.glass.preset)) {
-        return { size: payload.size, pixels, glass: { ...seedGlass, ...payload.glass } }
+        return { size: payload.size, pixels, glass: { ...seedGlass, ...payload.glass }, frameDepth: payload.frameDepth ?? 24 }
       }
     }
   } catch {
@@ -51,7 +51,7 @@ function initialArtwork(): Artwork {
       if (radius < 3) pixels[y * size + x] = '#3154d5'
     }
   }
-  return { size, pixels, glass: seedGlass }
+  return { size, pixels, glass: seedGlass, frameDepth: 24 }
 }
 
 function rgb(hex: string): [number, number, number] {
@@ -165,6 +165,7 @@ function App() {
   const [pixels, setPixels] = useState(initial.pixels)
   const [glass, setGlass] = useState<GlassSettings>(initial.glass)
   const [tool, setTool] = useState<Tool>('pencil')
+  const [brushSize, setBrushSize] = useState(1)
   const [color, setColor] = useState(palette[2])
   const [customColor, setCustomColor] = useState('#f4c938')
   const [symmetryX, setSymmetryX] = useState(false)
@@ -177,6 +178,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<'compose' | 'glass'>('compose')
   const [editorEpoch, setEditorEpoch] = useState(0)
   const [gyroOn, setGyroOn] = useState(false)
+  const [frameDepth, setFrameDepth] = useState(initial.frameDepth)
   const editorRef = useRef<DottingRef>(null)
   const importRef = useRef<HTMLInputElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -192,11 +194,13 @@ function App() {
   const stereoRef = useRef(false)
   const autoWalkRef = useRef(false)
   const gapRef = useRef(initial.glass.gap)
+  const frameDepthRef = useRef(frameDepth)
   const sizeRef = useRef(size)
   const symmetryXRef = useRef(symmetryX)
   const symmetryYRef = useRef(symmetryY)
   const registeredEditorsRef = useRef(new WeakSet<DottingRef>())
   sizeRef.current = size
+  frameDepthRef.current = frameDepth
   symmetryXRef.current = symmetryX
   symmetryYRef.current = symmetryY
   const initialLayers = useMemo(() => [layerForPixels(size, pixels)], [size, editorEpoch])
@@ -231,7 +235,7 @@ function App() {
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.domElement.className = 'shader-canvas'
     host.appendChild(renderer.domElement)
-    const texture = new THREE.DataTexture(new Uint8Array(size * size * 4), size, size, THREE.RGBAFormat)
+    const texture = new THREE.DataTexture(new Uint8Array(128 * 128 * 4), 128, 128, THREE.RGBAFormat)
     texture.magFilter = THREE.NearestFilter
     texture.minFilter = THREE.NearestFilter
     texture.generateMipmaps = false
@@ -273,9 +277,11 @@ function App() {
     scene.add(art)
     const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x36332d, roughness: 0.32, metalness: 0.24 })
     const depthRails: THREE.Mesh[] = []
+    const frameBars: THREE.Mesh[] = []
     const addFrameBar = (width: number, height: number, x: number, y: number, z: number, depth: number) => {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), frameMaterial)
       bar.position.set(x, y, z)
+      frameBars.push(bar)
       scene.add(bar)
     }
     const addDepthRail = (width: number, height: number, x: number, y: number) => {
@@ -289,10 +295,10 @@ function App() {
       addDepthRail(2.2, 0.12, 0, -1.06)
       addDepthRail(0.12, 2, 1.06, 0)
       addDepthRail(0.12, 2, -1.06, 0)
-      addFrameBar(2.3, 0.14, 0, 1.07, 0.04, 0.13)
-      addFrameBar(2.3, 0.14, 0, -1.07, 0.04, 0.13)
-      addFrameBar(0.14, 2, 1.07, 0, 0.04, 0.13)
-      addFrameBar(0.14, 2, -1.07, 0, 0.04, 0.13)
+      addFrameBar(2.3, 0.14, 0, 1.07, 0.04, 1)
+      addFrameBar(2.3, 0.14, 0, -1.07, 0.04, 1)
+      addFrameBar(0.14, 2, 1.07, 0, 0.04, 1)
+      addFrameBar(0.14, 2, -1.07, 0, 0.04, 1)
     }
     addFrame()
     scene.add(new THREE.AmbientLight(0xffffff, 1.5))
@@ -325,12 +331,17 @@ function App() {
       material.uniforms.uTime.value = (now - start) / 1000
       material.uniforms.uCameraPos.value.copy(camera.position)
       const gapWorld = gapRef.current / 100
+      const frameWorld = frameDepthRef.current / 100
       material.uniforms.uGap.value = gapWorld
       backing.position.z = -gapWorld - 0.012
       art.position.z = -gapWorld
       depthRails.forEach(rail => {
-        rail.position.z = -gapWorld / 2
-        rail.scale.z = Math.max(0.16, gapWorld + 0.16)
+        rail.position.z = (frameWorld - gapWorld) / 2
+        rail.scale.z = Math.max(0.16, gapWorld + frameWorld)
+      })
+      frameBars.forEach(bar => {
+        bar.position.z = frameWorld / 2
+        bar.scale.z = frameWorld
       })
       if (stereoRef.current) {
         stereoCamera.update(camera)
@@ -379,12 +390,15 @@ function App() {
   useEffect(() => {
     const texture = artTextureRef.current
     if (!texture) return
-    const data = new Uint8Array(size * size * 4)
-    pixels.forEach((hex, i) => {
-      const [r, g, b] = rgb(hex)
-      data.set([r, g, b, 255], i * 4)
-    })
-    texture.image = { data, width: size, height: size }
+    const textureSize = 128
+    const data = new Uint8Array(textureSize * textureSize * 4)
+    for (let y = 0; y < textureSize; y++) for (let x = 0; x < textureSize; x++) {
+      const sourceX = Math.min(size - 1, Math.floor(x * size / textureSize))
+      const sourceY = Math.min(size - 1, Math.floor(y * size / textureSize))
+      const [r, g, b] = rgb(pixels[sourceY * size + sourceX] ?? palette[0])
+      data.set([r, g, b, 255], (y * textureSize + x) * 4)
+    }
+    texture.image = { data, width: textureSize, height: textureSize }
     texture.needsUpdate = true
   }, [pixels, size])
 
@@ -454,7 +468,7 @@ function App() {
     const onHoverPixel = ({ indices }: { indices: { rowIndex: number; columnIndex: number } | null }) => {
       hoveredPixelRef.current = indices
     }
-    const onCanvasPointerDown = () => {
+    const onCanvasMouseDown = () => {
       if (toolRef.current !== 'eyedropper') return
       const pixel = hoveredPixelRef.current
       if (!pixel) return
@@ -471,7 +485,7 @@ function App() {
     ref.addDataChangeListener(onDataChange)
     ref.addStrokeEndListener(onStrokeEnd)
     ref.addHoverPixelChangeListener(onHoverPixel)
-    ref.addCanvasElementEventListener('pointerdown', onCanvasPointerDown)
+    ref.addCanvasElementEventListener('mousedown', onCanvasMouseDown)
     ref.addCanvasElementEventListener('mouseup', onCanvasStrokeEnd)
     ref.addCanvasElementEventListener('touchend', onCanvasStrokeEnd)
   }, [recordHistory, size])
@@ -488,6 +502,12 @@ function App() {
     }
     editorRef.current?.changeBrushTool(brush[tool])
   }, [tool])
+
+  useEffect(() => {
+    const pattern = Array.from({ length: brushSize }, () =>
+      Array(brushSize).fill(BRUSH_PATTERN_ELEMENT.FILL))
+    editorRef.current?.changeBrushPattern(pattern)
+  }, [brushSize, editorEpoch])
 
   const undo = useCallback(() => {
     if (historyIndexRef.current <= 0) return
@@ -536,15 +556,17 @@ function App() {
   }
 
   const changeSize = (nextSize: number) => {
+    const currentPixels = pixelsRef.current
     const next = Array(nextSize * nextSize).fill(palette[0])
     for (let y = 0; y < nextSize; y++) for (let x = 0; x < nextSize; x++) {
-      next[y * nextSize + x] = pixels[Math.floor(y * size / nextSize) * size + Math.floor(x * size / nextSize)]
+      next[y * nextSize + x] = currentPixels[Math.floor(y * size / nextSize) * size + Math.floor(x * size / nextSize)] ?? palette[0]
     }
     historyRef.current = [next]
     historyIndexRef.current = 0
     pixelsRef.current = next
     setPixels(next)
     setSize(nextSize)
+    setEditorEpoch(epoch => epoch + 1)
   }
 
   const importImage = (event: ChangeEvent<HTMLInputElement>) => {
@@ -586,7 +608,7 @@ function App() {
       if (last && last[0] === pixel) last[1]++
       else runs.push([pixel, 1])
     }
-    const json = JSON.stringify({ size, runs, glass })
+    const json = JSON.stringify({ size, runs, glass, frameDepth })
     const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(json))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     return `${location.href.split('#')[0]}#data=${encoded}`
   }
@@ -621,6 +643,7 @@ function App() {
       `Pattern pitch: ${glass.pitch.toFixed(1)} mm`,
       `Spacer depth: ${glass.gap.toFixed(1)} mm`,
       `Ridge depth factor: ${glass.depth.toFixed(2)}`,
+      `Frame depth: ${frameDepth.toFixed(1)} mm`,
       `Artwork grid: ${size} × ${size} pixels`,
       'Suggested print size: 200 × 200 mm (square)',
       `Glass sheet: 220 × 220 mm (10 mm perimeter allowance)`,
@@ -697,13 +720,22 @@ function App() {
       glassMesh.name = `${glass.preset} architectural glass`
       scene.add(glassMesh)
       const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x242321, roughness: 0.34, metalness: 0.28 })
+      const frameWorld = frameDepth / 100
       const addFrame = (w: number, h: number, x: number, y: number) => {
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.12), frameMaterial)
-        bar.position.set(x, y, glass.gap / 200)
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, frameWorld), frameMaterial)
+        bar.position.set(x, y, glass.gap / 100 + frameWorld / 2)
         scene.add(bar)
       }
-      addFrame(2.2, 0.12, 0, 1.06); addFrame(2.2, 0.12, 0, -1.06)
-      addFrame(0.12, 2, 1.04, 0); addFrame(0.12, 2, -1.04, 0)
+      addFrame(2.3, 0.14, 0, 1.07); addFrame(2.3, 0.14, 0, -1.07)
+      addFrame(0.14, 2, 1.07, 0); addFrame(0.14, 2, -1.07, 0)
+      const addRail = (w: number, h: number, x: number, y: number) => {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(w, h, 1), frameMaterial)
+        rail.position.set(x, y, (glass.gap / 100 - frameWorld) / 2)
+        rail.scale.z = glass.gap / 100 + frameWorld
+        scene.add(rail)
+      }
+      addRail(2.2, 0.12, 0, 1.06); addRail(2.2, 0.12, 0, -1.06)
+      addRail(0.12, 2, 1.06, 0); addRail(0.12, 2, -1.06, 0)
       scene.updateMatrixWorld(true)
       const exporter = new GLTFExporter()
       exporter.parse(scene, result => {
@@ -801,6 +833,10 @@ function App() {
               <span className="history-label">{historyIndexRef.current + 1} / {historyRef.current.length}</span>
             </div>
           </div>
+          <div className="brush-size-control">
+            <div className="section-title"><span>Pixel thickness</span><span className="section-note">{brushSize} × {brushSize} PX</span></div>
+            <input aria-label="Pixel thickness" type="range" min="1" max="8" step="1" value={brushSize} onChange={event => setBrushSize(Number(event.target.value))} />
+          </div>
           <div className="editor-canvas-wrap" onDrop={onDrop} onDragOver={e => e.preventDefault()}>
             <div className="canvas-checker">
               <Dotting
@@ -808,6 +844,7 @@ function App() {
                 ref={editorRef}
                 width="100%"
                 height="100%"
+                gridSquareLength={Math.max(1, Math.floor(256 / size))}
                 initLayers={initialLayers}
                 brushColor={color}
                 brushTool={tool === 'eyedropper' ? BrushTool.NONE : undefined}
@@ -865,7 +902,7 @@ function App() {
             <div><span className="eyebrow">02 — MATERIAL / LIVE</span><h2>Through the glass</h2></div>
             <div className="viewer-controls">
               <button className={`walk-button ${autoWalk ? 'on' : ''}`} onClick={() => setAutoWalk(!autoWalk)}><span className="walk-indicator" />{autoWalk ? 'WALKING' : 'AUTO-WALK'}</button>
-              <button className={`icon-button ${gyroOn ? 'active' : ''}`} title="Enable device tilt" onClick={enableGyro}><Move size={15} /></button>
+              <button className={`icon-button ${gyroOn ? 'active' : ''}`} title={gyroOn ? 'Disable device tilt' : 'Enable device tilt'} aria-label={gyroOn ? 'Disable device tilt' : 'Enable device tilt'} aria-pressed={gyroOn} onClick={() => gyroOn ? setGyroOn(false) : void enableGyro()}><Move size={15} /></button>
               <button className="icon-button" title="Reset viewer angle" onClick={() => {
                 cameraRef.current?.position.set(0, 0, 4.4)
                 orbitRef.current?.target.set(0, 0, 0)
@@ -893,9 +930,10 @@ function App() {
               <RangeControl label="Air gap / spacer" value={glass.gap} min={0} max={80} step={1} suffix="mm" onChange={v => updateGlass('gap', v)} />
               <RangeControl label="Pattern pitch" value={glass.pitch} min={4} max={40} step={1} suffix="mm" onChange={v => updateGlass('pitch', v)} />
               <RangeControl label="Ridge depth" value={glass.depth} min={0.1} max={2} step={0.01} suffix="" decimals={2} onChange={v => updateGlass('depth', v)} />
+              <RangeControl label="Frame depth" value={frameDepth} min={8} max={80} step={1} suffix="mm" onChange={setFrameDepth} />
             </div>
           </div>
-          <footer className="viewer-footer"><span><span className="status-dot" /> OPTICAL SIMULATION ACTIVE</span><span>Snell's law / AIR 1.00 → GLASS 1.52</span><span>FRAME / 200 × 200 MM</span></footer>
+          <footer className="viewer-footer"><span><span className="status-dot" /> OPTICAL SIMULATION ACTIVE</span><span>Snell's law / AIR 1.00 → GLASS 1.52</span><span>FRAME / {frameDepth.toFixed(0)} MM DEPTH</span></footer>
         </section>
       </div>
 
