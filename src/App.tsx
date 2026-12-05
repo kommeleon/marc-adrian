@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDownToLine, Check, ChevronDown, CircleHelp, Copy, Download, Eraser, Eye,
+  ArrowDownToLine, Check, ChevronDown, CircleHelp, Copy, Download, Eraser,
   FlipHorizontal2, FlipVertical2, Hand, ImagePlus, Layers3, MousePointer2, Move,
   PaintBucket, Pencil, Redo2, RotateCcw, Share2, Sparkles, Square, Undo2, X,
 } from 'lucide-react'
@@ -12,7 +12,7 @@ import type { ChangeEvent } from 'react'
 type Preset = 'Reeded' | 'Concave fluted' | 'Cross-reeded' | 'Pyramidal' | 'Hammered'
 type Tool = 'pencil' | 'eraser' | 'bucket' | 'line' | 'rectangle' | 'eyedropper'
 type GlassSettings = { preset: Preset; rotation: number; gap: number; pitch: number; depth: number }
-type Artwork = { size: number; pixels: string[]; glass: GlassSettings; frameDepth: number }
+type Artwork = { width: number; height: number; pixels: string[]; glass: GlassSettings; frameDepth: number }
 
 const palette = ['#f5f2e9', '#111113', '#ed342d', '#3154d5', '#f4c938', '#27845a', '#ef7a36', '#a28ac2']
 const presetOptions: { name: Preset; note: string; index: string }[] = [
@@ -23,6 +23,7 @@ const presetOptions: { name: Preset; note: string; index: string }[] = [
   { name: 'Hammered', note: 'Organic ripple', index: '05' },
 ]
 const sizes = [16, 32, 64, 128]
+const maxCanvasSide = 512
 const seedGlass: GlassSettings = { preset: 'Reeded', rotation: 0, gap: 30, pitch: 16, depth: 0.9 }
 
 function initialArtwork(): Artwork {
@@ -32,26 +33,28 @@ function initialArtwork(): Artwork {
       const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))))
       const pixels: string[] = []
       for (const [color, count] of payload.runs as [string, number][]) pixels.push(...Array(count).fill(color))
-      if (sizes.includes(payload.size) && pixels.length === payload.size * payload.size && presetOptions.some(p => p.name === payload.glass.preset)) {
-        return { size: payload.size, pixels, glass: { ...seedGlass, ...payload.glass }, frameDepth: payload.frameDepth ?? 24 }
+      const width = payload.width ?? payload.size
+      const height = payload.height ?? payload.size
+      if (Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 && width <= maxCanvasSide && height <= maxCanvasSide && pixels.length === width * height && presetOptions.some(p => p.name === payload.glass.preset)) {
+        return { width, height, pixels, glass: { ...seedGlass, ...payload.glass }, frameDepth: payload.frameDepth ?? 24 }
       }
     }
   } catch {
     // An invalid share hash should not prevent the studio from opening.
   }
-  const size = 32
-  const pixels = Array(size * size).fill('#f5f2e9')
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
+  const width = 32, height = 32
+  const pixels = Array(width * height).fill('#f5f2e9')
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       const band = Math.floor((x + y * 0.48) / 4) % 2
       const radius = Math.max(Math.abs(x - 15.5), Math.abs(y - 15.5))
-      if (radius < 14 && band === 0) pixels[y * size + x] = '#111113'
-      if (radius < 10 && band === 1) pixels[y * size + x] = '#ed342d'
-      if (radius < 6 && band === 0) pixels[y * size + x] = '#f4c938'
-      if (radius < 3) pixels[y * size + x] = '#3154d5'
+      if (radius < 14 && band === 0) pixels[y * width + x] = '#111113'
+      if (radius < 10 && band === 1) pixels[y * width + x] = '#ed342d'
+      if (radius < 6 && band === 0) pixels[y * width + x] = '#f4c938'
+      if (radius < 3) pixels[y * width + x] = '#3154d5'
     }
   }
-  return { size, pixels, glass: seedGlass, frameDepth: 24 }
+  return { width, height, pixels, glass: seedGlass, frameDepth: 24 }
 }
 
 function rgb(hex: string): [number, number, number] {
@@ -67,14 +70,15 @@ function nearestColor(color: [number, number, number]): string {
   }, { color: palette[0], score: Infinity }).color
 }
 
-function layerForPixels(size: number, pixels: string[]) {
+function layerForPixels(width: number, height: number, pixels: string[]) {
+  const side = Math.max(width, height)
   return {
     id: 'artwork',
-    data: Array.from({ length: size }, (_, rowIndex) =>
-      Array.from({ length: size }, (_, columnIndex) => ({
+    data: Array.from({ length: side }, (_, rowIndex) =>
+      Array.from({ length: side }, (_, columnIndex) => ({
         rowIndex,
         columnIndex,
-        color: pixels[rowIndex * size + columnIndex] ?? palette[0],
+        color: rowIndex < height && columnIndex < width ? pixels[rowIndex * width + columnIndex] ?? palette[0] : palette[0],
       })),
     ),
   }
@@ -110,6 +114,7 @@ const fragmentShader = `
   uniform float uDepth;
   uniform float uPreset;
   uniform float uTime;
+  uniform vec2 uArtworkSize;
   varying vec2 vUv;
   varying vec3 vWorldPos;
   const float PI = 3.14159265359;
@@ -147,7 +152,7 @@ const fragmentShader = `
     if (!gl_FrontFacing) N = -N;
     vec3 refracted = refract(viewDir, N, 1.0 / 1.52);
     vec2 hit = vWorldPos.xy + refracted.xy * (uGap / max(-refracted.z, 0.04));
-    vec2 hitUV = hit * 0.5 + 0.5;
+    vec2 hitUV = hit / uArtworkSize + 0.5;
     vec4 art = texture2D(uArtwork, vec2(clamp(hitUV.x, 0.001, 0.999), 1.0 - clamp(hitUV.y, 0.001, 0.999)));
     float fresnel = 0.035 + 0.965 * pow(1.0 - max(dot(-viewDir, N), 0.0), 5.0);
     vec3 halfVector = normalize(normalize(vec3(-0.35, 0.7, 0.8)) - viewDir);
@@ -161,7 +166,11 @@ const fragmentShader = `
 
 function App() {
   const initial = useMemo(initialArtwork, [])
-  const [size, setSize] = useState(initial.size)
+  const [width, setWidth] = useState(initial.width)
+  const [height, setHeight] = useState(initial.height)
+  const [customWidth, setCustomWidth] = useState(String(initial.width))
+  const [customHeight, setCustomHeight] = useState(String(initial.height))
+  const [editorBounds, setEditorBounds] = useState({ width: 0, height: 0 })
   const [pixels, setPixels] = useState(initial.pixels)
   const [glass, setGlass] = useState<GlassSettings>(initial.glass)
   const [tool, setTool] = useState<Tool>('pencil')
@@ -171,7 +180,6 @@ function App() {
   const [symmetryX, setSymmetryX] = useState(false)
   const [symmetryY, setSymmetryY] = useState(false)
   const [autoWalk, setAutoWalk] = useState(false)
-  const [stereo, setStereo] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [toast, setToast] = useState('')
   const [, setHistoryVersion] = useState(0)
@@ -180,30 +188,50 @@ function App() {
   const [gyroOn, setGyroOn] = useState(false)
   const [frameDepth, setFrameDepth] = useState(initial.frameDepth)
   const editorRef = useRef<DottingRef>(null)
+  const editorHostRef = useRef<HTMLDivElement>(null)
   const importRef = useRef<HTMLInputElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
   const orbitRef = useRef<OrbitControls | null>(null)
   const materialRef = useRef<THREE.ShaderMaterial | null>(null)
   const artTextureRef = useRef<THREE.DataTexture | null>(null)
+  const assemblyRef = useRef<THREE.Group | null>(null)
   const historyRef = useRef<string[][]>([initial.pixels])
   const historyIndexRef = useRef(0)
   const pixelsRef = useRef(initial.pixels)
   const toolRef = useRef<Tool>('pencil')
   const hoveredPixelRef = useRef<{ rowIndex: number; columnIndex: number } | null>(null)
   const mirroringRef = useRef(false)
-  const stereoRef = useRef(false)
   const autoWalkRef = useRef(false)
   const gapRef = useRef(initial.glass.gap)
   const frameDepthRef = useRef(frameDepth)
-  const sizeRef = useRef(size)
+  const widthRef = useRef(width)
+  const heightRef = useRef(height)
   const symmetryXRef = useRef(symmetryX)
   const symmetryYRef = useRef(symmetryY)
   const registeredEditorsRef = useRef(new WeakSet<DottingRef>())
-  sizeRef.current = size
+  widthRef.current = width
+  heightRef.current = height
   frameDepthRef.current = frameDepth
   symmetryXRef.current = symmetryX
   symmetryYRef.current = symmetryY
-  const initialLayers = useMemo(() => [layerForPixels(size, pixels)], [size, editorEpoch])
+  const initialLayers = useMemo(() => [layerForPixels(width, height, pixels)], [width, height, editorEpoch])
+  const canvasSide = Math.max(1, Math.min(310, editorBounds.width * 0.73, editorBounds.height * 0.88))
+  const maxDimension = Math.max(width, height)
+  const displayWidth = canvasSide * width / maxDimension
+  const displayHeight = canvasSide * height / maxDimension
+
+  useLayoutEffect(() => {
+    const host = editorHostRef.current
+    if (!host) return
+    const measure = () => {
+      const { width, height } = host.getBoundingClientRect()
+      setEditorBounds({ width, height })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [])
 
   const notify = useCallback((message: string) => {
     setToast(message)
@@ -235,7 +263,7 @@ function App() {
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.domElement.className = 'shader-canvas'
     host.appendChild(renderer.domElement)
-    const texture = new THREE.DataTexture(new Uint8Array(128 * 128 * 4), 128, 128, THREE.RGBAFormat)
+    const texture = new THREE.DataTexture(new Uint8Array(width * height * 4), width, height, THREE.RGBAFormat)
     texture.magFilter = THREE.NearestFilter
     texture.minFilter = THREE.NearestFilter
     texture.generateMipmaps = false
@@ -262,19 +290,22 @@ function App() {
         uArtwork: { value: texture }, uCameraPos: { value: camera.position },
         uRotation: { value: 0 }, uGap: { value: 0.3 }, uPitch: { value: 16 },
         uDepth: { value: 0.9 }, uPreset: { value: 0 }, uTime: { value: 0 },
+        uArtworkSize: { value: new THREE.Vector2(2, 2) },
       },
     })
     const scene = new THREE.Scene()
+    const assembly = new THREE.Group()
+    scene.add(assembly)
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material)
     glass.name = 'Patterned refractive glass'
-    scene.add(glass)
+    assembly.add(glass)
     const backingMaterial = new THREE.MeshBasicMaterial({ color: 0x171614 })
     const backing = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 2.22), backingMaterial)
     backing.name = 'Shadow-box backing'
-    scene.add(backing)
+    assembly.add(backing)
     const art = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: texture }))
     art.name = 'Pixel-art print'
-    scene.add(art)
+    assembly.add(art)
     const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x36332d, roughness: 0.32, metalness: 0.24 })
     const depthRails: THREE.Mesh[] = []
     const frameBars: THREE.Mesh[] = []
@@ -282,13 +313,13 @@ function App() {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), frameMaterial)
       bar.position.set(x, y, z)
       frameBars.push(bar)
-      scene.add(bar)
+      assembly.add(bar)
     }
     const addDepthRail = (width: number, height: number, x: number, y: number) => {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, 1), frameMaterial)
       depthRails.push(bar)
       bar.position.set(x, y, 0)
-      scene.add(bar)
+      assembly.add(bar)
     }
     const addFrame = () => {
       addDepthRail(2.2, 0.12, 0, 1.06)
@@ -305,24 +336,17 @@ function App() {
     const keyLight = new THREE.DirectionalLight(0xffe6c6, 2.4)
     keyLight.position.set(-2.5, 3.5, 5)
     scene.add(keyLight)
-    let viewWidth = 0
-    let viewHeight = 0
     const resize = () => {
       const { width, height } = host.getBoundingClientRect()
       if (width < 1 || height < 1) return
-      viewWidth = width
-      viewHeight = height
       renderer.setSize(width, height, false)
-      camera.aspect = (stereoRef.current ? width / 2 : width) / height
+      camera.aspect = width / height
       camera.updateProjectionMatrix()
     }
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(host)
     const start = performance.now()
-    const stereoCamera = new THREE.StereoCamera()
-    stereoCamera.eyeSep = 0.065
-    const viewport = new THREE.Vector2()
     let frame = 0
     const animate = (now: number) => {
       frame = requestAnimationFrame(animate)
@@ -343,30 +367,14 @@ function App() {
         bar.position.z = frameWorld / 2
         bar.scale.z = frameWorld
       })
-      if (stereoRef.current) {
-        stereoCamera.update(camera)
-        const pixelRatio = renderer.getPixelRatio()
-        viewport.set(viewWidth * pixelRatio, viewHeight * pixelRatio)
-        const halfWidth = Math.floor(viewport.x / 2)
-        renderer.setScissorTest(true)
-        renderer.setViewport(0, 0, halfWidth, viewport.y)
-        renderer.setScissor(0, 0, halfWidth, viewport.y)
-        renderer.clear(true, true, true)
-        renderer.render(scene, stereoCamera.cameraL)
-        renderer.setViewport(halfWidth, 0, viewport.x - halfWidth, viewport.y)
-        renderer.setScissor(halfWidth, 0, viewport.x - halfWidth, viewport.y)
-        renderer.clear(true, true, true)
-        renderer.render(scene, stereoCamera.cameraR)
-        renderer.setScissorTest(false)
-      } else {
-        renderer.render(scene, camera)
-      }
+      renderer.render(scene, camera)
     }
     frame = requestAnimationFrame(animate)
     cameraRef.current = camera
     orbitRef.current = controls
     materialRef.current = material
     artTextureRef.current = texture
+    assemblyRef.current = assembly
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
@@ -384,23 +392,27 @@ function App() {
       orbitRef.current = null
       materialRef.current = null
       artTextureRef.current = null
+      assemblyRef.current = null
     }
   }, [])
 
   useEffect(() => {
     const texture = artTextureRef.current
-    if (!texture) return
-    const textureSize = 128
-    const data = new Uint8Array(textureSize * textureSize * 4)
-    for (let y = 0; y < textureSize; y++) for (let x = 0; x < textureSize; x++) {
-      const sourceX = Math.min(size - 1, Math.floor(x * size / textureSize))
-      const sourceY = Math.min(size - 1, Math.floor(y * size / textureSize))
-      const [r, g, b] = rgb(pixels[sourceY * size + sourceX] ?? palette[0])
-      data.set([r, g, b, 255], (y * textureSize + x) * 4)
+    if (texture) {
+      const data = new Uint8Array(width * height * 4)
+      pixels.forEach((hex, i) => {
+        const [r, g, b] = rgb(hex)
+        data.set([r, g, b, 255], i * 4)
+      })
+      texture.image = { data, width, height }
+      texture.needsUpdate = true
     }
-    texture.image = { data, width: textureSize, height: textureSize }
-    texture.needsUpdate = true
-  }, [pixels, size])
+    const aspectX = width >= height ? 1 : width / height
+    const aspectY = height >= width ? 1 : height / width
+    assemblyRef.current?.scale.set(aspectX, aspectY, 1)
+    const material = materialRef.current
+    if (material) material.uniforms.uArtworkSize.value.set(2 * aspectX, 2 * aspectY)
+  }, [pixels, width, height])
 
   useEffect(() => {
     const material = materialRef.current
@@ -411,17 +423,16 @@ function App() {
     material.uniforms.uPitch.value = glass.pitch
     material.uniforms.uDepth.value = glass.depth
     material.uniforms.uPreset.value = indices[glass.preset]
-    stereoRef.current = stereo
     autoWalkRef.current = autoWalk
     gapRef.current = glass.gap
     const host = document.getElementById('glass-renderer')
     const camera = cameraRef.current
     if (host && camera) {
       const { width, height } = host.getBoundingClientRect()
-      camera.aspect = (stereo ? width / 2 : width) / Math.max(height, 1)
+      camera.aspect = width / Math.max(height, 1)
       camera.updateProjectionMatrix()
     }
-  }, [glass, stereo, autoWalk])
+  }, [glass, autoWalk])
 
   useEffect(() => {
     const ref = editorRef.current
@@ -430,10 +441,10 @@ function App() {
     const readArtwork = () => {
       const layer = editorRef.current?.getLayersAsArray().find(item => item.id === 'artwork')
       if (!layer) return pixelsRef.current
-      const currentSize = sizeRef.current
-      const next = Array(currentSize * currentSize).fill(palette[0]) as string[]
+      const currentWidth = widthRef.current, currentHeight = heightRef.current
+      const next = Array(currentWidth * currentHeight).fill(palette[0]) as string[]
       for (const row of layer.data) for (const pixel of row) {
-        if (pixel.rowIndex < currentSize && pixel.columnIndex < currentSize) next[pixel.rowIndex * currentSize + pixel.columnIndex] = pixel.color || palette[0]
+        if (pixel.rowIndex < currentHeight && pixel.columnIndex < currentWidth) next[pixel.rowIndex * currentWidth + pixel.columnIndex] = pixel.color || palette[0]
       }
       return next
     }
@@ -441,18 +452,19 @@ function App() {
       const next = readArtwork()
       pixelsRef.current = next
       setPixels(next)
-      const currentSize = sizeRef.current
+      const currentWidth = widthRef.current, currentHeight = heightRef.current
       const mirrorX = symmetryXRef.current, mirrorY = symmetryYRef.current
       if (!event.isLocalChange || !event.delta || mirroringRef.current || (!mirrorX && !mirrorY)) return
       const mirrored = new Map<number, string>()
       for (const pixel of event.delta.modifiedPixels) {
         const x = pixel.columnIndex, y = pixel.rowIndex
-        if (mirrorX) mirrored.set(y * currentSize + currentSize - 1 - x, pixel.color)
-        if (mirrorY) mirrored.set((currentSize - 1 - y) * currentSize + x, pixel.color)
-        if (mirrorX && mirrorY) mirrored.set((currentSize - 1 - y) * currentSize + currentSize - 1 - x, pixel.color)
+        if (x >= currentWidth || y >= currentHeight) continue
+        if (mirrorX) mirrored.set(y * currentWidth + currentWidth - 1 - x, pixel.color)
+        if (mirrorY) mirrored.set((currentHeight - 1 - y) * currentWidth + x, pixel.color)
+        if (mirrorX && mirrorY) mirrored.set((currentHeight - 1 - y) * currentWidth + currentWidth - 1 - x, pixel.color)
       }
       const changes = [...mirrored].filter(([index, nextColor]) => next[index] !== nextColor)
-        .map(([index, color]) => ({ rowIndex: Math.floor(index / currentSize), columnIndex: index % currentSize, color }))
+        .map(([index, color]) => ({ rowIndex: Math.floor(index / currentWidth), columnIndex: index % currentWidth, color }))
       if (changes.length) {
         mirroringRef.current = true
         editorRef.current?.colorPixels(changes)
@@ -472,8 +484,8 @@ function App() {
       if (toolRef.current !== 'eyedropper') return
       const pixel = hoveredPixelRef.current
       if (!pixel) return
-      const currentSize = sizeRef.current
-      setColor(pixelsRef.current[pixel.rowIndex * currentSize + pixel.columnIndex] ?? palette[0])
+      const currentWidth = widthRef.current
+      setColor(pixelsRef.current[pixel.rowIndex * currentWidth + pixel.columnIndex] ?? palette[0])
       setTool('pencil')
     }
     const onCanvasStrokeEnd = () => {
@@ -488,7 +500,7 @@ function App() {
     ref.addCanvasElementEventListener('mousedown', onCanvasMouseDown)
     ref.addCanvasElementEventListener('mouseup', onCanvasStrokeEnd)
     ref.addCanvasElementEventListener('touchend', onCanvasStrokeEnd)
-  }, [recordHistory, size])
+  }, [recordHistory, width, height])
 
   useEffect(() => {
     toolRef.current = tool
@@ -516,7 +528,7 @@ function App() {
     pixelsRef.current = next
     setPixels(next)
     setEditorEpoch(epoch => epoch + 1)
-  }, [size])
+  }, [])
   const redo = useCallback(() => {
     if (historyIndexRef.current >= historyRef.current.length - 1) return
     historyIndexRef.current++
@@ -524,7 +536,7 @@ function App() {
     pixelsRef.current = next
     setPixels(next)
     setEditorEpoch(epoch => epoch + 1)
-  }, [size])
+  }, [])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -541,32 +553,48 @@ function App() {
   const updateGlass = (key: keyof GlassSettings, value: number | Preset) => setGlass(prev => ({ ...prev, [key]: value }))
 
   const generate = (kind: 'stripes' | 'checker' | 'concentric' | 'blocks') => {
-    const next = Array(size * size).fill(palette[0])
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-      if (kind === 'stripes') next[y * size + x] = Math.floor(x / Math.max(1, Math.floor(size / 8))) % 2 ? palette[1] : palette[0]
-      if (kind === 'checker') next[y * size + x] = (Math.floor(x / Math.max(1, size / 8)) + Math.floor(y / Math.max(1, size / 8))) % 2 ? palette[1] : palette[0]
-      if (kind === 'concentric') next[y * size + x] = Math.floor(Math.max(Math.abs(x - (size - 1) / 2), Math.abs(y - (size - 1) / 2)) / Math.max(1, size / 8)) % 2 ? palette[1] : palette[2]
+    const tile = Math.max(1, Math.floor(Math.min(width, height) / 8))
+    const next = Array(width * height).fill(palette[0])
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      if (kind === 'stripes') next[y * width + x] = Math.floor(x / Math.max(1, Math.floor(width / 8))) % 2 ? palette[1] : palette[0]
+      if (kind === 'checker') next[y * width + x] = (Math.floor(x / tile) + Math.floor(y / tile)) % 2 ? palette[1] : palette[0]
+      if (kind === 'concentric') next[y * width + x] = Math.floor(Math.max(Math.abs((x - (width - 1) / 2) / width), Math.abs((y - (height - 1) / 2) / height)) * 8) % 2 ? palette[1] : palette[2]
       if (kind === 'blocks') {
-        const tile = Math.max(1, Math.floor(size / 8))
         const block = (Math.floor(x / tile) + Math.floor(y / tile * 0.5)) % palette.length
-        next[y * size + x] = palette[block]
+        next[y * width + x] = palette[block]
       }
     }
     remember(next)
   }
 
-  const changeSize = (nextSize: number) => {
-    const currentPixels = pixelsRef.current
-    const next = Array(nextSize * nextSize).fill(palette[0])
-    for (let y = 0; y < nextSize; y++) for (let x = 0; x < nextSize; x++) {
-      next[y * nextSize + x] = currentPixels[Math.floor(y * size / nextSize) * size + Math.floor(x * size / nextSize)] ?? palette[0]
-    }
+  const replaceCanvas = (nextWidth: number, nextHeight: number, next: string[]) => {
     historyRef.current = [next]
     historyIndexRef.current = 0
     pixelsRef.current = next
     setPixels(next)
-    setSize(nextSize)
+    setWidth(nextWidth)
+    setHeight(nextHeight)
+    setCustomWidth(String(nextWidth))
+    setCustomHeight(String(nextHeight))
     setEditorEpoch(epoch => epoch + 1)
+  }
+
+  const changeSize = (nextWidth: number, nextHeight: number) => {
+    const currentPixels = pixelsRef.current
+    const next = Array(nextWidth * nextHeight).fill(palette[0])
+    for (let y = 0; y < nextHeight; y++) for (let x = 0; x < nextWidth; x++) {
+      next[y * nextWidth + x] = currentPixels[Math.floor(y * height / nextHeight) * width + Math.floor(x * width / nextWidth)] ?? palette[0]
+    }
+    replaceCanvas(nextWidth, nextHeight, next)
+  }
+
+  const applyCustomSize = () => {
+    const nextWidth = Number(customWidth), nextHeight = Number(customHeight)
+    if (!Number.isInteger(nextWidth) || !Number.isInteger(nextHeight) || nextWidth < 1 || nextHeight < 1 || nextWidth > maxCanvasSide || nextHeight > maxCanvasSide) {
+      notify(`Canvas dimensions must be between 1 and ${maxCanvasSide} pixels.`)
+      return
+    }
+    changeSize(nextWidth, nextHeight)
   }
 
   const importImage = (event: ChangeEvent<HTMLInputElement>) => {
@@ -574,17 +602,26 @@ function App() {
     if (!file) return
     const image = new Image()
     image.onload = () => {
+      const scale = Math.min(1, maxCanvasSide / Math.max(image.width, image.height))
+      const imageWidth = Math.max(1, Math.round(image.width * scale))
+      const imageHeight = Math.max(1, Math.round(image.height * scale))
       const temp = document.createElement('canvas')
-      temp.width = size; temp.height = size
+      temp.width = imageWidth; temp.height = imageHeight
       const ctx = temp.getContext('2d', { willReadFrequently: true })
       if (!ctx) { notify('Could not read that image.'); return }
-      ctx.imageSmoothingEnabled = false
-      const scale = Math.max(size / image.width, size / image.height)
-      const width = image.width * scale, height = image.height * scale
-      ctx.drawImage(image, (size - width) / 2, (size - height) / 2, width, height)
-      const data = ctx.getImageData(0, 0, size, size).data
-      const next = Array.from({ length: size * size }, (_, i) => nearestColor([data[i * 4], data[i * 4 + 1], data[i * 4 + 2]]))
-      remember(next)
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, 0, 0, imageWidth, imageHeight)
+      const data = ctx.getImageData(0, 0, imageWidth, imageHeight).data
+      const next = Array.from({ length: imageWidth * imageHeight }, (_, i) => {
+        const alpha = data[i * 4 + 3] / 255
+        return nearestColor([
+          data[i * 4] * alpha + 245 * (1 - alpha),
+          data[i * 4 + 1] * alpha + 242 * (1 - alpha),
+          data[i * 4 + 2] * alpha + 233 * (1 - alpha),
+        ])
+      })
+      replaceCanvas(imageWidth, imageHeight, next)
       URL.revokeObjectURL(image.src)
       notify('Image sampled onto the pixel grid.')
     }
@@ -608,28 +645,31 @@ function App() {
       if (last && last[0] === pixel) last[1]++
       else runs.push([pixel, 1])
     }
-    const json = JSON.stringify({ size, runs, glass, frameDepth })
+    const json = JSON.stringify({ width, height, runs, glass, frameDepth })
     const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(json))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     return `${location.href.split('#')[0]}#data=${encoded}`
   }
 
   const exportPng = () => {
     const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 1024
+    const outputScale = 1024 / Math.max(width, height)
+    canvas.width = Math.max(1, Math.round(width * outputScale))
+    canvas.height = Math.max(1, Math.round(height * outputScale))
     const ctx = canvas.getContext('2d')
     if (!ctx) { notify('Could not create the PNG.'); return }
     ctx.imageSmoothingEnabled = false
-    const source = ctx.createImageData(size, size)
+    const source = ctx.createImageData(width, height)
     pixels.forEach((hex, i) => {
       const [r, g, b] = rgb(hex)
       source.data.set([r, g, b, 255], i * 4)
     })
     const pixelCanvas = document.createElement('canvas')
-    pixelCanvas.width = pixelCanvas.height = size
+    pixelCanvas.width = width
+    pixelCanvas.height = height
     pixelCanvas.getContext('2d')?.putImageData(source, 0, 0)
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(pixelCanvas, 0, 0, 1024, 1024)
-    canvas.toBlob(blob => { if (blob) download(blob, `hinterglas-${size}px.png`); else notify('PNG export failed.') }, 'image/png')
+    ctx.drawImage(pixelCanvas, 0, 0, canvas.width, canvas.height)
+    canvas.toBlob(blob => { if (blob) download(blob, `hinterglas-${width}x${height}px.png`); else notify('PNG export failed.') }, 'image/png')
     setExportOpen(false)
   }
 
@@ -644,9 +684,9 @@ function App() {
       `Spacer depth: ${glass.gap.toFixed(1)} mm`,
       `Ridge depth factor: ${glass.depth.toFixed(2)}`,
       `Frame depth: ${frameDepth.toFixed(1)} mm`,
-      `Artwork grid: ${size} × ${size} pixels`,
-      'Suggested print size: 200 × 200 mm (square)',
-      `Glass sheet: 220 × 220 mm (10 mm perimeter allowance)`,
+      `Artwork grid: ${width} × ${height} pixels`,
+      `Suggested print size: ${Math.round(width * 200 / Math.max(width, height))} × ${Math.round(height * 200 / Math.max(width, height))} mm`,
+      `Glass sheet: ${Math.round(width * 200 / Math.max(width, height) + 20)} × ${Math.round(height * 200 / Math.max(width, height) + 20)} mm (10 mm perimeter allowance)`,
       'Optical model IOR: 1.52',
       '',
       'Assembly: place the printed artwork face-up on a flat backing board.',
@@ -661,11 +701,17 @@ function App() {
     try {
       const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
       const scene = new THREE.Scene()
+      const aspectX = width >= height ? 1 : width / height
+      const aspectY = height >= width ? 1 : height / width
+      const assembly = new THREE.Group()
+      assembly.scale.set(aspectX, aspectY, 1)
+      scene.add(assembly)
       const artCanvas = document.createElement('canvas')
-      artCanvas.width = artCanvas.height = size
+      artCanvas.width = width
+      artCanvas.height = height
       const ctx = artCanvas.getContext('2d')
       if (!ctx) throw new Error('Could not prepare artwork texture.')
-      const image = ctx.createImageData(size, size)
+      const image = ctx.createImageData(width, height)
       pixels.forEach((hex, i) => { const [r, g, b] = rgb(hex); image.data.set([r, g, b, 255], i * 4) })
       ctx.putImageData(image, 0, 0)
       const artTexture = new THREE.CanvasTexture(artCanvas)
@@ -675,7 +721,7 @@ function App() {
       const art = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: artTexture, side: THREE.DoubleSide }))
       art.name = 'Pixel artwork backing'
       art.position.z = 0
-      scene.add(art)
+      assembly.add(art)
       const segments = 100
       const positions: number[] = [], indices: number[] = [], uvs: number[] = []
       const turns = glass.rotation * Math.PI / 180
@@ -718,13 +764,13 @@ function App() {
       })
       const glassMesh = new THREE.Mesh(glassGeometry, glassMaterial)
       glassMesh.name = `${glass.preset} architectural glass`
-      scene.add(glassMesh)
+      assembly.add(glassMesh)
       const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x242321, roughness: 0.34, metalness: 0.28 })
       const frameWorld = frameDepth / 100
       const addFrame = (w: number, h: number, x: number, y: number) => {
         const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, frameWorld), frameMaterial)
         bar.position.set(x, y, glass.gap / 100 + frameWorld / 2)
-        scene.add(bar)
+        assembly.add(bar)
       }
       addFrame(2.3, 0.14, 0, 1.07); addFrame(2.3, 0.14, 0, -1.07)
       addFrame(0.14, 2, 1.07, 0); addFrame(0.14, 2, -1.07, 0)
@@ -732,7 +778,7 @@ function App() {
         const rail = new THREE.Mesh(new THREE.BoxGeometry(w, h, 1), frameMaterial)
         rail.position.set(x, y, (glass.gap / 100 - frameWorld) / 2)
         rail.scale.z = glass.gap / 100 + frameWorld
-        scene.add(rail)
+        assembly.add(rail)
       }
       addRail(2.2, 0.12, 0, 1.06); addRail(2.2, 0.12, 0, -1.06)
       addRail(0.12, 2, 1.06, 0); addRail(0.12, 2, -1.06, 0)
@@ -837,14 +883,15 @@ function App() {
             <div className="section-title"><span>Pixel thickness</span><span className="section-note">{brushSize} × {brushSize} PX</span></div>
             <input aria-label="Pixel thickness" type="range" min="1" max="8" step="1" value={brushSize} onChange={event => setBrushSize(Number(event.target.value))} />
           </div>
-          <div className="editor-canvas-wrap" onDrop={onDrop} onDragOver={e => e.preventDefault()}>
-            <div className="canvas-checker">
-              <Dotting
-                key={`${size}-${editorEpoch}`}
+          <div ref={editorHostRef} className="editor-canvas-wrap" onDrop={onDrop} onDragOver={e => e.preventDefault()}>
+            <div className="canvas-checker" style={{ width: displayWidth, height: displayHeight }}>
+              <div className="canvas-square" style={{ width: canvasSide, height: canvasSide }}>
+                {editorBounds.width > 0 && <Dotting
+                key={`${width}x${height}-${editorEpoch}`}
                 ref={editorRef}
                 width="100%"
                 height="100%"
-                gridSquareLength={Math.max(1, Math.floor(256 / size))}
+                gridSquareLength={Math.max(1, Math.floor(256 / maxDimension))}
                 initLayers={initialLayers}
                 brushColor={color}
                 brushTool={tool === 'eyedropper' ? BrushTool.NONE : undefined}
@@ -856,11 +903,12 @@ function App() {
                 isPanZoomable={false}
                 initAutoScale
                 style={{ width: '100%', height: '100%', border: 0 }}
-              />
+                />}
+              </div>
             </div>
             <div className="canvas-corner corner-tl" /><div className="canvas-corner corner-br" />
           </div>
-          <div className="canvas-meta"><span>{size} × {size} PX</span><span>NEAREST / {pixels.length.toLocaleString()} CELLS</span></div>
+          <div className="canvas-meta"><span>{width} × {height} PX</span><span>NEAREST / {pixels.length.toLocaleString()} CELLS</span></div>
 
           <section className="editor-section palette-section">
             <div className="section-title"><span>Ink palette</span><span className="section-note">OP-ART / 06</span></div>
@@ -872,8 +920,14 @@ function App() {
           </section>
 
           <section className="editor-section">
-            <div className="section-title"><span>Canvas</span><span className="section-note">SQUARE / 1:1</span></div>
-            <div className="size-control">{sizes.map(n => <button key={n} className={size === n ? 'selected' : ''} onClick={() => changeSize(n)}>{n}</button>)}</div>
+            <div className="section-title"><span>Canvas</span><span className="section-note">CUSTOM / MAX {maxCanvasSide} PX PER SIDE</span></div>
+            <div className="size-control">{sizes.map(n => <button key={n} className={width === n && height === n ? 'selected' : ''} onClick={() => changeSize(n, n)}>{n}</button>)}</div>
+            <div className="custom-dimensions">
+              <label>W <input aria-label="Custom canvas width" type="number" min="1" max={maxCanvasSide} value={customWidth} onChange={event => setCustomWidth(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') applyCustomSize() }} /></label>
+              <span>×</span>
+              <label>H <input aria-label="Custom canvas height" type="number" min="1" max={maxCanvasSide} value={customHeight} onChange={event => setCustomHeight(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') applyCustomSize() }} /></label>
+              <button onClick={applyCustomSize}>Apply</button>
+            </div>
           </section>
 
           <section className="editor-section">
@@ -913,11 +967,11 @@ function App() {
           <div className="viewer-stage">
             <div className="ambient-label ambient-left"><span>CAMERA /</span><b>VIRTUAL EYE</b></div>
             <div className="ambient-label ambient-right"><span>IOR /</span><b>1.520</b></div>
-            <div className="shadow-box" id="glass-renderer" role="img" aria-label="Three-dimensional shadow-box viewed through patterned glass" />
+            <div className="shadow-box" id="glass-renderer" style={{ aspectRatio: `${width} / ${height}` }} role="img" aria-label="Three-dimensional shadow-box viewed through patterned glass" />
             <div className="viewer-hint"><Hand size={13} /> DRAG TO ORBIT ±90° <span>·</span> 3D PERSPECTIVE / REAL-TIME REFRACTION</div>
           </div>
           <div className="glass-panel">
-            <div className="glass-panel-top"><div><span className="eyebrow">GLASS PROFILE</span><span className="glass-readout">{glass.preset.toUpperCase()}</span></div><button className={`stereo-toggle ${stereo ? 'checked' : ''}`} onClick={() => setStereo(!stereo)}><span className="stereo-eyes"><Eye size={14} /><Eye size={14} /></span><span>STEREO</span><i /></button></div>
+            <div className="glass-panel-top"><div><span className="eyebrow">GLASS PROFILE</span><span className="glass-readout">{glass.preset.toUpperCase()}</span></div></div>
             <div className="preset-list">
               {presetOptions.map(({ name, note, index }) => <button key={name} className={`preset-option ${glass.preset === name ? 'chosen' : ''}`} onClick={() => updateGlass('preset', name)}><span className="preset-index">{index}</span><span className={`preset-glyph glyph-${index}`}></span><span className="preset-copy"><b>{name}</b><small>{note}</small></span>{glass.preset === name && <span className="preset-check"><Check size={12} /></span>}</button>)}
             </div>
