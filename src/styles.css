@@ -57,6 +57,8 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .history-buttons { display: flex; align-items: center; border-left: 1px solid var(--line); padding-left: 7px; }
 .history-buttons .icon-button { width: 27px; }
 .history-label { color: var(--faint); font: 8px var(--mono); margin-left: 4px; white-space: nowrap; }
+.brush-size-control { margin: -5px 0 15px; }
+.brush-size-control .section-title { margin-bottom: 8px; }
 .editor-canvas-wrap { width: 100%; aspect-ratio: 1.36; background: #171719; border: 1px solid #2c2b2a; display: grid; place-items: center; position: relative; overflow: hidden; }
 .canvas-checker { width: min(73%, 310px); aspect-ratio: 1; background-color: #e7e5df; background-image: linear-gradient(45deg, #d5d2cb 25%, transparent 25%), linear-gradient(-45deg, #d5d2cb 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d5d2cb 75%), linear-gradient(-45deg, transparent 75%, #d5d2cb 75%); background-size: 12px 12px; background-position: 0 0, 0 6px, 6px -6px, -6px 0; box-shadow: 0 8px 26px #0006; }
 .canvas-checker > div { width: 100%; height: 100%; }
@@ -139,7 +141,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .preset-copy b { font-size: 8px; font-weight: 500; color: #cac7bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preset-copy small { color: #77746e; font-size: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preset-check { display: grid; place-items: center; color: var(--accent); }
-.glass-sliders { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr; gap: 15px; padding: 1px 0 0; }
+.glass-sliders { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 15px; padding: 1px 0 0; }
 .slider-control { min-width: 0; }
 .slider-label { display: flex; align-items: center; justify-content: space-between; color: #99968e; font-size: 9px; margin-bottom: 9px; }
 .slider-label b { color: #dedbd1; font: 11px var(--mono); white-space: nowrap; }
@@ -186,7 +188,7 @@ input[type="range"]::-moz-range-thumb { width: 8px; height: 8px; background: #d1
   .tool-button { width: 35px; }
   .preset-option { grid-template-columns: 15px 19px 1fr 8px; gap: 3px; padding: 5px 4px; }
   .preset-glyph { width: 17px; }
-  .glass-sliders { gap: 10px; }
+  .glass-sliders { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
 }
 @media (max-width: 760px) {
   .studio-shell { padding: 0 16px 55px; }
